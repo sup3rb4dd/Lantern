@@ -17,7 +17,7 @@ const MapPicker = (() => {
   function detail() { return +document.querySelector('input[name=detail]:checked').value; }
   function job() {
     return { kind: 'map', title: $('mapName').value.trim() || defaultName(),
-      rects: picked.flatMap(p => p.rects), maxzoom: detail(), terrain: $('terrainOn').checked };
+      rects: picked.flatMap(p => p.rects), maxzoom: detail(), topo: $('usgsOn').checked };
   }
 
   function render() {
@@ -29,6 +29,10 @@ const MapPicker = (() => {
     $('mapSize').textContent = picked.length ? 'Size: press Check size to measure (needs internet).' : 'Size: pick an area, then check the size.';
     if (picked.length && detail() === 15 && picked.some(p => p.kind === 'world' || p.kind === 'country' && ['Russia', 'Canada', 'United States', 'China', 'Brazil', 'Australia'].includes(p.name))) {
       $('mapSize').textContent += ' Street level for a large country is very big; Roads or Overview is much smaller.';
+    }
+    const nonUS = picked.filter(p => p.kind === 'country' ? p.name !== 'United States' : p.kind === 'world' || (!p.box && p.group !== 'United States'));
+    if ($('usgsOn').checked && picked.length && nonUS.length) {
+      $('mapSize').textContent += ` The USGS Topo map only covers the United States, so ${nonUS.map(p => p.name).join(', ')} will have the street map only.`;
     }
     if (!map || !map.getSource('boxes')) return;
     const ids = picked.filter(p => !p.box).map(p => p.id);
@@ -178,11 +182,14 @@ const MapPicker = (() => {
     $('mapSize').textContent = 'Measuring… this takes a few seconds.';
     try {
       const r = await Lantern.api('/api/map-estimate', job());
-      if (r.error) { $('mapSize').innerHTML = `<span style="color:var(--bad)">${Lantern.esc(r.error)}</span>`; return; }
-      const total = r.vector + r.terrain;
+      if (r.error) {
+        const u = r.estimate && r.estimate.usgsTiles ? ` (The USGS Topo part is ${r.estimate.usgsTiles.toLocaleString()} tiles, roughly ${Lantern.bytes(r.estimate.usgs)}.)` : '';
+        $('mapSize').innerHTML = `<span style="color:var(--bad)">${Lantern.esc(r.error)}</span>${Lantern.esc(u)}`; return;
+      }
+      const total = r.vector + r.usgs;
       const free = opts.status()?.diskFree || 0;
       $('mapSize').innerHTML = `Size: about <b>${Lantern.bytes(total)}</b>` +
-        (job().terrain ? ` (streets ${Lantern.bytes(r.vector)}, hills ${Lantern.bytes(r.terrain)})` : '') +
+        (job().topo ? ` (streets ${Lantern.bytes(r.vector)}, USGS Topo roughly ${Lantern.bytes(r.usgs)} in ${r.usgsTiles.toLocaleString()} tiles)` : '') +
         (free ? (total > free ? ` · <span style="color:var(--bad)">more than the ${Lantern.bytes(free)} free</span>` : ` · fits (${Lantern.bytes(free)} free)`) : '');
     } catch (e) {
       $('mapSize').textContent = 'Couldn\'t measure: ' + e.message;
@@ -226,7 +233,7 @@ const MapPicker = (() => {
     $('sizeBtn').onclick = checkSize;
     $('mapDlBtn').onclick = download;
     document.querySelectorAll('input[name=detail]').forEach(r => r.onchange = render);
-    $('terrainOn').onchange = render;
+    $('usgsOn').onchange = render;
   }
   return { init };
 })();

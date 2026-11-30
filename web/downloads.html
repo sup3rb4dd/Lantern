@@ -53,7 +53,7 @@
   </div>
 
   <h2 id="maps">Maps</h2>
-  <p class="muted small" style="margin-top:-4px">Pick the areas you want, then download them as one map. Streets and places come from OpenStreetMap; hills and contour lines come from Mapterhorn's world elevation map.</p>
+  <p class="muted small" style="margin-top:-4px">Pick the areas you want, then download them as one map. Streets and places come from OpenStreetMap. For US areas, Lantern can also download the official USGS Topo map from The National Map: contours, trails, summits and landforms, water and shaded relief.</p>
   <div class="card" id="mapBuilder">
     <div class="row" style="align-items:stretch">
       <div style="flex:2 1 420px;min-width:280px">
@@ -79,7 +79,7 @@
           <label class="small" style="display:block"><input type="radio" name="detail" value="12"> Roads: every road, smaller detail</label>
           <label class="small" style="display:block"><input type="radio" name="detail" value="15" checked> Street level: buildings, trails, addresses</label>
         </fieldset>
-        <label class="small"><input type="checkbox" id="terrainOn" checked> Hills and contour lines (topographic map)</label>
+        <label class="small"><input type="checkbox" id="usgsOn" checked> USGS Topo map (United States only): official contours, trails, summits, landforms</label>
         <div>
           <label for="mapName">Map name</label><br>
           <input id="mapName" type="text" maxlength="80" placeholder="Named after the areas you pick" style="width:100%">
@@ -216,8 +216,8 @@ function renderInstalled() {
   const items = [
     ...status.zims.map(z => ({ file: z.file, label: Lantern.prettyName(z.name), size: z.size })),
     ...status.maps.map(m => {
-      const hills = (status.terrain?.files || []).includes(m.file);
-      return { file: m.file, label: 'Map: ' + m.name.replace(/-/g, ' ') + (hills ? ' (with hills and contours)' : ''), size: m.size };
+      const topo = (status.usgsTopo || []).find(f => f.file === m.file);
+      return { file: m.file, label: 'Map: ' + m.name.replace(/-/g, ' ') + (topo ? ' (with USGS Topo)' : ''), size: m.size + (topo ? topo.size : 0) };
     }),
   ];
   document.getElementById('installed').innerHTML = items.length ? items.map(i => `

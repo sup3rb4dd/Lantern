@@ -36,7 +36,7 @@
     <a href="/downloads.html" data-id="downloads">Downloads</a>
     <a href="/settings.html" data-id="settings">Settings</a>
   </nav>
-  <span class="pill"><span class="dot"></span>Offline maps · © OpenStreetMap contributors · Mapterhorn</span>
+  <span class="pill"><span class="dot"></span>Offline maps · © OpenStreetMap contributors · USGS</span>
 </header>
 
 <div id="wrap">
@@ -46,7 +46,7 @@
     <select id="which" style="flex:0 1 220px"></select>
     <label for="look" class="hidden">Map style</label>
     <select id="look" style="flex:0 1 150px">
-      <option value="topo">Topographic</option>
+      <option value="usgs">USGS Topo</option>
       <option value="streets">Streets</option>
     </select>
     <label for="find" class="hidden">Find a place</label>
@@ -66,8 +66,6 @@
 <script src="lib/maplibre-gl.js"></script>
 <script src="lib/pmtiles.js"></script>
 <script src="lib/basemaps.js"></script>
-<script src="lib/maplibre-contour.js"></script>
-<script src="topo.js"></script>
 <script>
 function themeVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 function mapFlavor() { return themeVar('--map') === 'light' ? 'light' : 'dark'; }
@@ -76,13 +74,33 @@ Lantern.markNav('maps');
 const protocol = new pmtiles.Protocol();
 maplibregl.addProtocol('pmtiles', protocol.tile);
 let map = null;
-let terrain = null; // {maxzoom} when hills and contour lines are on the drive
-let look = 'topo';
-try { look = localStorage.getItem('lantern.mapLook') || 'topo'; } catch {}
+let usgsFiles = new Set(); // maps that have the USGS Topo map downloaded with them
+let look = 'usgs';
+try { look = localStorage.getItem('lantern.mapLook') || 'usgs'; } catch {}
+
+// The official USGS Topo map (The National Map). The street map's data stays loaded
+// underneath, invisible, so "Find a place" still works.
+function usgsStyle(fileUrl, file) {
+  return {
+    version: 8,
+    glyphs: location.origin + '/maps-assets/fonts/{fontstack}/{range}.pbf',
+    sources: {
+      usgs: { type: 'raster', url: 'pmtiles://' + location.origin + '/maps-data/usgs-topo/' + encodeURIComponent(file), tileSize: 256,
+        attribution: '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map">USGS The National Map</a>' },
+      protomaps: { type: 'vector', url: 'pmtiles://' + fileUrl,
+        attribution: '<a href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a>' },
+    },
+    layers: [
+      { id: 'paper', type: 'background', paint: { 'background-color': '#f4f2ec' } },
+      { id: 'usgs', type: 'raster', source: 'usgs', paint: { 'raster-fade-duration': 0 } },
+      { id: 'search-data', type: 'fill', source: 'protomaps', 'source-layer': 'earth', paint: { 'fill-opacity': 0 } },
+    ],
+  };
+}
 
 function styleFor(fileUrl) {
   const origin = location.origin;
-  if (look === 'topo') return LanternTopo.style({ vectorUrl: fileUrl, origin, terrain });
+  if (look === 'usgs' && usgsFiles.has(current)) return usgsStyle(fileUrl, current);
   return {
     version: 8,
     glyphs: origin + '/maps-assets/fonts/{fontstack}/{range}.pbf',
@@ -98,6 +116,10 @@ function styleFor(fileUrl) {
 let current = null;
 async function show(file) {
   current = file;
+  const lookSel = document.getElementById('look');
+  lookSel.options[0].textContent = usgsFiles.has(file) ? 'USGS Topo' : 'USGS Topo (not downloaded)';
+  lookSel.options[0].disabled = !usgsFiles.has(file);
+  lookSel.value = usgsFiles.has(file) ? look : 'streets';
   const fileUrl = location.origin + '/maps-data/' + encodeURIComponent(file);
   const archive = new pmtiles.PMTiles(fileUrl);
   protocol.add(archive);
@@ -151,7 +173,7 @@ function findPlaces(q) {
 
 async function init() {
   const s = await Lantern.api('/api/status');
-  if (s.terrain && s.terrain.files.length && s.terrain.maxzoom) terrain = { maxzoom: s.terrain.maxzoom };
+  usgsFiles = new Set((s.usgsTopo || []).map(f => f.file));
   const lookSel = document.getElementById('look');
   lookSel.value = look;
   lookSel.onchange = () => {

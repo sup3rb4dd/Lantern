@@ -115,7 +115,7 @@ func newServer(p Paths, kx *Kiwix, dl *Downloader, rl *Relay, sh *sharer, th *th
 			"kiwixError":     kx.LastError(),
 			"zims":           listFiles(p.Zim, ".zim"),
 			"maps":           listFiles(p.Maps, ".pmtiles"),
-			"terrain":        terrainInfo(filepath.Join(p.Maps, "terrain")),
+			"usgsTopo":       listFiles(filepath.Join(p.Maps, "usgs-topo"), ".pmtiles"),
 			"mapAssets":      fileExists(filepath.Join(p.Assets, "fonts", "Noto Sans Regular", "0-255.pbf")),
 			"diskFree":       free,
 			"diskTotal":      total,
@@ -177,7 +177,7 @@ func newServer(p Paths, kx *Kiwix, dl *Downloader, rl *Relay, sh *sharer, th *th
 			return
 		}
 		job, err := dl.Enqueue(Job{Kind: j.Kind, Name: j.Name, URL: j.URL, Title: j.Title,
-			Rects: j.Rects, MaxZoom: j.MaxZoom, Terrain: j.Terrain})
+			Rects: j.Rects, MaxZoom: j.MaxZoom, Topo: j.Topo})
 		if err != nil {
 			writeJSON(w, map[string]any{"error": err.Error()})
 			return
@@ -197,12 +197,12 @@ func newServer(p Paths, kx *Kiwix, dl *Downloader, rl *Relay, sh *sharer, th *th
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
-		vec, ter, err := dl.EstimateMap(ctx, j)
+		est, err := dl.EstimateMap(ctx, j)
 		if err != nil {
-			writeJSON(w, map[string]any{"error": err.Error(), "vector": vec})
+			writeJSON(w, map[string]any{"error": err.Error(), "estimate": est})
 			return
 		}
-		writeJSON(w, map[string]any{"vector": vec, "terrain": ter, "file": mapFileName(j.Title)})
+		writeJSON(w, est)
 	})
 
 	mux.HandleFunc("/api/cancel", func(w http.ResponseWriter, r *http.Request) {
@@ -244,10 +244,9 @@ func newServer(p Paths, kx *Kiwix, dl *Downloader, rl *Relay, sh *sharer, th *th
 		}
 		err := os.Remove(filepath.Join(dir, body.File))
 		if !isZim {
-			// A map's elevation file goes with it.
-			terrain := filepath.Join(p.Maps, "terrain", body.File)
-			terrainCache.forget(terrain)
-			os.Remove(terrain)
+			// A map's USGS topo file goes with it (and elevation from Lantern 1.12).
+			os.Remove(filepath.Join(p.Maps, "usgs-topo", body.File))
+			os.Remove(filepath.Join(p.Maps, "terrain", body.File))
 		}
 		if isZim {
 			kx.Start()
@@ -260,7 +259,6 @@ func newServer(p Paths, kx *Kiwix, dl *Downloader, rl *Relay, sh *sharer, th *th
 	})
 
 	mux.Handle("/maps-data/", http.StripPrefix("/maps-data/", http.FileServer(noDirListing{http.Dir(p.Maps)})))
-	mux.Handle("/terrain-tiles/", terrainCache.handler(filepath.Join(p.Maps, "terrain")))
 	mux.Handle("/maps-assets/", http.StripPrefix("/maps-assets/", http.FileServer(noDirListing{http.Dir(p.Assets)})))
 	web := http.FileServer(noDirListing{http.Dir(p.Web)})
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

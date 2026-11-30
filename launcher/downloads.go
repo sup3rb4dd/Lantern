@@ -51,9 +51,9 @@ type Job struct {
 	URL      string    `json:"url,omitempty"`
 	Rects    []MapRect `json:"rects,omitempty"` // map areas: west,south,east,north boxes
 	MaxZoom  int       `json:"maxzoom,omitempty"`
-	Terrain  bool      `json:"terrain,omitempty"` // also download elevation for hillshade and contours
-	File     string    `json:"file,omitempty"`    // map file name on the drive
-	Status   string    `json:"status"`            // queued | running | done | error | canceled
+	Topo     bool      `json:"topo,omitempty"` // also download the official USGS Topo map (US)
+	File     string    `json:"file,omitempty"` // map file name on the drive
+	Status   string    `json:"status"`         // queued | running | done | error | canceled
 	Step     string    `json:"step"`
 	Bytes    int64     `json:"bytes"`
 	Total    int64     `json:"total"`

@@ -2,8 +2,8 @@ package main
 
 // Offline maps: the person picks one or more areas (countries, states, or boxes
 // they draw) and a level of detail. Lantern cuts that area out of the newest
-// Protomaps world map (OpenStreetMap data) and, if asked, out of Mapterhorn's
-// world elevation map for hillshading and contour lines.
+// Protomaps world map (OpenStreetMap data) and, if asked, downloads the
+// official USGS Topo map for it too (usgs.go).
 
 import (
 	"context"
@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,11 +20,6 @@ import (
 	"sync"
 	"time"
 )
-
-var terrainSource = envOr("LANTERN_TERRAIN_SOURCE", "https://download.mapterhorn.com/planet.pmtiles")
-
-// Mapterhorn's world-wide layer goes to zoom 12 (about 20 m per pixel), plenty for contours.
-const terrainMaxZoom = 12
 
 // MapRect is west, south, east, north in degrees.
 type MapRect [4]float64
@@ -74,13 +68,6 @@ func prepareMapJob(j *Job) error {
 	}
 	j.File = mapFileName(j.Title)
 	return nil
-}
-
-func terrainZoom(maxzoom int) int {
-	if maxzoom > terrainMaxZoom {
-		return terrainMaxZoom
-	}
-	return maxzoom
 }
 
 // regionGeoJSON is the area outline pmtiles extract cuts to.
@@ -154,35 +141,52 @@ func (d *Downloader) dryRun(ctx context.Context, src, region string, maxzoom int
 	return 0, nil
 }
 
+// MapEstimate is what a map will need, shown before downloading.
+type MapEstimate struct {
+	Vector    int64  `json:"vector"`              // street map bytes (measured)
+	USGS      int64  `json:"usgs"`                // USGS topo bytes (rough)
+	USGSTiles int    `json:"usgsTiles,omitempty"` // USGS topo tiles to fetch
+	File      string `json:"file"`
+}
+
 // EstimateMap measures a map before it's downloaded (for the size shown on the Downloads page).
-func (d *Downloader) EstimateMap(ctx context.Context, j Job) (vector, terrain int64, err error) {
+func (d *Downloader) EstimateMap(ctx context.Context, j Job) (MapEstimate, error) {
+	var est MapEstimate
 	if err := prepareMapJob(&j); err != nil {
-		return 0, 0, err
+		return est, err
+	}
+	est.File = j.File
+	if j.Topo {
+		n, b, err := EstimateUSGS(j.Rects, j.MaxZoom)
+		if err != nil {
+			return est, err
+		}
+		est.USGSTiles, est.USGS = n, b
 	}
 	if err := d.ensurePmtilesLocked(ctx, &Job{}); err != nil {
-		return 0, 0, err
+		return est, err
 	}
 	src, err := d.cachedLatestBuild(ctx)
 	if err != nil {
-		return 0, 0, err
+		return est, err
 	}
 	region, err := d.writeRegion(j.Rects)
 	if err != nil {
-		return 0, 0, err
+		return est, err
 	}
 	defer os.Remove(region)
-	if vector, err = d.dryRun(ctx, src, region, j.MaxZoom); err != nil {
-		return 0, 0, err
-	}
-	if j.Terrain {
-		if terrain, err = d.dryRun(ctx, terrainSource, region, terrainZoom(j.MaxZoom)); err != nil {
-			return vector, 0, fmt.Errorf("couldn't reach the elevation map at mapterhorn.com: %w", err)
-		}
-	}
-	return vector, terrain, nil
+	est.Vector, err = d.dryRun(ctx, src, region, j.MaxZoom)
+	return est, err
 }
 
 func (d *Downloader) runMap(ctx context.Context, j *Job) error {
+	var usgsSize int64
+	if j.Topo {
+		var err error
+		if _, usgsSize, err = EstimateUSGS(j.Rects, j.MaxZoom); err != nil {
+			return err
+		}
+	}
 	if err := d.ensurePmtilesLocked(ctx, j); err != nil {
 		return err
 	}
@@ -203,34 +207,35 @@ func (d *Downloader) runMap(ctx context.Context, j *Job) error {
 
 	d.setStep(j, "Measuring the map area")
 	vecSize, _ := d.dryRun(ctx, src, region, j.MaxZoom)
-	var terSize int64
-	if j.Terrain {
-		terSize, _ = d.dryRun(ctx, terrainSource, region, terrainZoom(j.MaxZoom))
-	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if need := vecSize + terSize; need > 0 {
+	if need := vecSize + usgsSize; need > 0 {
 		if free, _ := freeSpace(d.p.Root); free > 0 && uint64(need) > free {
 			return fmt.Errorf("not enough space: this map needs about %s, only %s free",
 				humanBytes(need), humanBytes(int64(free)))
 		}
 	}
-	total := vecSize + terSize
+	total := vecSize + usgsSize
 
-	d.setStep(j, "Downloading streets, places and water")
-	if err := d.extract(ctx, j, src, region, j.MaxZoom, filepath.Join(d.p.Maps, j.File), 0, total); err != nil {
-		return err
+	dest := filepath.Join(d.p.Maps, j.File)
+	// Restarting a map whose USGS part was interrupted: keep the street map it already saved.
+	resuming := fileExists(filepath.Join(d.p.Temp, "usgs-"+strings.TrimSuffix(j.File, ".pmtiles")+".index"))
+	if st, err := os.Stat(dest); err == nil && j.Topo && resuming && st.Size() > 0 {
+		d.setStep(j, "Street map already on the drive")
+	} else {
+		d.setStep(j, "Downloading streets, places and water")
+		if err := d.extract(ctx, j, src, region, j.MaxZoom, dest, 0, total); err != nil {
+			return err
+		}
 	}
-	if j.Terrain {
+	if j.Topo {
 		done := int64(0)
-		if st, err := os.Stat(filepath.Join(d.p.Maps, j.File)); err == nil {
+		if st, err := os.Stat(dest); err == nil {
 			done = st.Size()
 		}
-		d.setStep(j, "Downloading elevation for hills and contour lines")
-		dest := filepath.Join(d.p.Maps, "terrain", j.File)
-		if err := d.extract(ctx, j, terrainSource, region, terrainZoom(j.MaxZoom), dest, done, done+terSize); err != nil {
-			return fmt.Errorf("the street map was saved, but the elevation download failed: %w", err)
+		if err := d.downloadUSGS(ctx, j, done, done+usgsSize); err != nil {
+			return fmt.Errorf("the street map was saved, but the USGS topo map didn't finish: %w", err)
 		}
 	}
 	d.setStep(j, "Finished")
@@ -275,7 +280,6 @@ func (d *Downloader) extract(ctx context.Context, j *Job, src, region string, ma
 				return fmt.Errorf("map download failed (details in lantern\\maps.log): %v", err)
 			}
 			d.setStep(j, "Saving")
-			terrainCache.forget(dest)
 			os.Remove(dest)
 			if err := os.Rename(tmp, dest); err != nil {
 				return err
@@ -294,115 +298,4 @@ func (d *Downloader) extract(ctx context.Context, j *Job, src, region string, ma
 			}
 		}
 	}
-}
-
-// ---------- terrain tiles for the map page ----------
-
-// terrainTiles serves elevation tiles from every lantern\maps\terrain\*.pmtiles
-// as /terrain-tiles/z/x/y, so hillshading and contour lines work across all
-// downloaded areas at once.
-type terrainTiles struct {
-	mu      sync.Mutex
-	readers map[string]*terrainFile
-}
-
-type terrainFile struct {
-	r    *pmReader
-	size int64
-	mod  time.Time
-}
-
-var terrainCache = &terrainTiles{readers: map[string]*terrainFile{}}
-
-func (t *terrainTiles) forget(path string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if tf, ok := t.readers[path]; ok {
-		tf.r.Close()
-		delete(t.readers, path)
-	}
-}
-
-// open returns readers for the current terrain files, reopening any that changed.
-func (t *terrainTiles) open(dir string) []*pmReader {
-	paths, _ := filepath.Glob(filepath.Join(dir, "*.pmtiles"))
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	seen := map[string]bool{}
-	var out []*pmReader
-	for _, p := range paths {
-		st, err := os.Stat(p)
-		if err != nil {
-			continue
-		}
-		seen[p] = true
-		tf := t.readers[p]
-		if tf == nil || tf.size != st.Size() || !tf.mod.Equal(st.ModTime()) {
-			if tf != nil {
-				tf.r.Close()
-			}
-			r, err := openPMTiles(p)
-			if err != nil {
-				delete(t.readers, p)
-				continue
-			}
-			tf = &terrainFile{r: r, size: st.Size(), mod: st.ModTime()}
-			t.readers[p] = tf
-		}
-		out = append(out, tf.r)
-	}
-	for p, tf := range t.readers {
-		if !seen[p] {
-			tf.r.Close()
-			delete(t.readers, p)
-		}
-	}
-	return out
-}
-
-func (t *terrainTiles) handler(dir string) http.Handler {
-	re := regexp.MustCompile(`^/terrain-tiles/(\d+)/(\d+)/(\d+)(\.\w+)?$`)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m := re.FindStringSubmatch(r.URL.Path)
-		if m == nil {
-			http.NotFound(w, r)
-			return
-		}
-		z, _ := strconv.Atoi(m[1])
-		x, _ := strconv.ParseUint(m[2], 10, 32)
-		y, _ := strconv.ParseUint(m[3], 10, 32)
-		if z > 24 || x >= 1<<z || y >= 1<<z {
-			http.NotFound(w, r)
-			return
-		}
-		for _, rd := range t.open(dir) {
-			b, err := rd.Tile(uint8(z), uint32(x), uint32(y))
-			if err != nil || b == nil {
-				continue
-			}
-			if rd.h.TileCompression == 2 {
-				w.Header().Set("Content-Encoding", "gzip")
-			}
-			w.Header().Set("Content-Type", pmContentType(rd.h.TileType))
-			w.Header().Set("Cache-Control", "max-age=3600")
-			w.Write(b)
-			return
-		}
-		http.NotFound(w, r)
-	})
-}
-
-// terrainInfo lists the terrain files and their highest zoom, for the map page.
-func terrainInfo(dir string) map[string]any {
-	maxz := 0
-	files := []string{}
-	for _, r := range terrainCache.open(dir) {
-		if int(r.h.MaxZoom) > maxz {
-			maxz = int(r.h.MaxZoom)
-		}
-	}
-	for _, f := range listFiles(dir, ".pmtiles") {
-		files = append(files, f.File)
-	}
-	return map[string]any{"files": files, "maxzoom": maxz}
 }

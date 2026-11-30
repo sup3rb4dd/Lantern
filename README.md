@@ -1,7 +1,7 @@
 # Lantern
 
 A portable offline knowledge drive for Windows. Put Lantern on a USB drive, fill it with
-Wikipedia, books, survival and repair guides, and street and topographic maps, then plug it into any Windows
+Wikipedia, books, survival and repair guides, and street and USGS topo maps, then plug it into any Windows
 PC and double-click `Lantern.exe`. Everything runs from the drive with no internet and
 nothing installed.
 
@@ -18,9 +18,11 @@ nothing installed.
 - **Fast, resumable downloads.** For each file, Lantern speed-tests Kiwix's mirror servers
   and downloads over 8 parallel connections from the fastest ones. Interrupted downloads
   resume where they stopped.
-- **Offline topographic maps** using [Protomaps](https://protomaps.com) / OpenStreetMap data for streets,
-  water and places, plus [Mapterhorn](https://mapterhorn.com) elevation for hillshading and contour lines
-  in feet. Switch between the Topographic and Streets looks on the Maps page. Search for place names on screen.
+- **Offline maps** using [Protomaps](https://protomaps.com) / OpenStreetMap data for streets, water and
+  places, plus, for US areas, the official **USGS Topo** map from
+  [The National Map](https://www.usgs.gov/programs/national-geospatial-program/national-map) (contours,
+  trails, summits and landforms, water, shaded relief; public domain). Switch between USGS Topo and Streets
+  on the Maps page. Search for place names on screen.
 - **Space checks.** A drive-space meter warns before you pick more than will fit.
 - **Lantern Relay.** Plug a Meshtastic node into the PC and your team can search the drive over the
   mesh, from FieldMap's Ask Lantern screen or any Meshtastic app. Questions are direct messages like
@@ -85,8 +87,9 @@ launcher/   Go source for Lantern.exe
   server.go      HTTP API, Kiwix proxy, static files (localhost only)
   kiwix.go       starts and restarts kiwix-serve
   downloads.go   download queue, Kiwix catalog lookups, Kiwix reader installs
-  maps.go        map downloads (picked areas, detail, elevation) and the terrain tile server
-  pmtiles.go     small PMTiles reader, so elevation tiles can be served as /terrain-tiles/z/x/y
+  maps.go        map downloads (picked areas, detail) cut from the Protomaps world map
+  usgs.go        USGS Topo downloads: fetches the tiles (resumable), packs them with pmtiles.go
+  pmtiles.go     small PMTiles writer and reader
   fastdl.go      mirror speed test and parallel, resumable downloads
   relay*.go      Lantern Relay: Meshtastic link, USB serial, Kiwix search, answers
   deck.go        Lantern Deck: finds the CYD panel on USB and feeds it Relay's status
@@ -94,7 +97,6 @@ launcher/   Go source for Lantern.exe
   relay_pdf.go   PDF books: reads PDFs in ZIMs once (pdftext.go, zimdir.go), searches pages
   sys_*.go       Windows job object, hidden child windows, free space, browser launch
 web/        Home, Maps, Relay and Downloads pages, plus bundled map libraries (web/lib)
-  topo.js        the Topographic map style (colors, hillshade, contour lines)
   mappicker.js   the area picker on the Downloads page (outlines in lib/areas.json)
 tools/      build-areas.mjs makes web/lib/areas.json from Natural Earth
 package/    README.txt shipped on the drive
@@ -103,7 +105,7 @@ motion-detector/  Motion Detector: LD2450 people radar firmware for the CYD (sep
 ```
 
 On the drive, Lantern keeps everything under a `lantern` folder next to the exe:
-`web`, `zim` (Kiwix content), `maps` (`.pmtiles`, with elevation for each map in `maps\terrain`), `kiwix` and `tools` (downloaded automatically),
+`web`, `zim` (Kiwix content), `maps` (`.pmtiles`, with each map's USGS Topo map in `maps\usgs-topo`), `kiwix` and `tools` (downloaded automatically),
 `maps-assets` (map fonts and icons), `temp` (unfinished downloads), `relay.json` (Relay settings),
 and `models` (the AI helper's model, if set up).
 
@@ -117,6 +119,6 @@ and `models` (the AI helper's model, if set up).
 
 Content comes from Wikipedia, Project Gutenberg, iFixit and others, packaged by
 [Kiwix](https://kiwix.org) / openZIM. Map data is © [OpenStreetMap](https://www.openstreetmap.org/copyright)
-contributors, via [Protomaps](https://protomaps.com). Elevation is from
-[Mapterhorn](https://mapterhorn.com/attribution). Area outlines are from [Natural Earth](https://www.naturalearthdata.com). Bundled libraries are listed in
+contributors, via [Protomaps](https://protomaps.com). USGS Topo maps are from
+USGS The National Map (public domain). Area outlines are from [Natural Earth](https://www.naturalearthdata.com). Bundled libraries are listed in
 [`web/lib/THIRD_PARTY.md`](web/lib/THIRD_PARTY.md).

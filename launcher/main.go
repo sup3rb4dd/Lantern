@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.12.0"
+const version = "1.13.0"
 
 // Paths holds every folder the launcher uses, all relative to the drive.
 type Paths struct {

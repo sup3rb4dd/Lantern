@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -11,7 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // writeTestPMTiles writes a PMTiles v3 archive holding the given tiles, with a gzip
@@ -176,41 +180,185 @@ func TestPMTilesReader(t *testing.T) {
 	}
 }
 
-func TestTerrainHandler(t *testing.T) {
-	dir := t.TempDir()
-	writeTestPMTiles(t, filepath.Join(dir, "a.pmtiles"), map[[3]uint32][]byte{{1, 0, 0}: []byte("A")}, 0)
-	writeTestPMTiles(t, filepath.Join(dir, "b.pmtiles"), map[[3]uint32][]byte{{1, 1, 1}: []byte("B")}, 0)
-	tt := &terrainTiles{readers: map[string]*terrainFile{}}
-	h := tt.handler(dir)
-	get := func(p string) (int, string, string) {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
-		return rec.Code, rec.Body.String(), rec.Header().Get("Content-Type")
-	}
-	if c, b, ct := get("/terrain-tiles/1/0/0"); c != 200 || b != "A" || ct != "image/webp" {
-		t.Errorf("1/0/0: %d %q %q", c, b, ct)
-	}
-	if c, b, _ := get("/terrain-tiles/1/1/1.webp"); c != 200 || b != "B" {
-		t.Errorf("1/1/1: %d %q", c, b)
-	}
-	for _, p := range []string{"/terrain-tiles/1/0/1", "/terrain-tiles/1/2/0", "/terrain-tiles/x", "/terrain-tiles/99/0/0"} {
-		if c, _, _ := get(p); c != http.StatusNotFound {
-			t.Errorf("%s: got %d, want 404", p, c)
+func TestWritePMTiles(t *testing.T) {
+	// Many tiles (to force leaf directories), with repeats to check de-duplication.
+	var tiles []tileRef
+	var data bytes.Buffer
+	want := map[uint64][]byte{}
+	for z := uint8(0); z <= 8; z++ {
+		for x := uint32(0); x < 1<<z; x++ {
+			for y := uint32(0); y < 1<<z; y++ {
+				id := zxyToTileID(z, x, y)
+				var b []byte
+				switch {
+				case (x*7+y)%11 == 0: // no tile here
+				case z >= 7 && x%3 == 0:
+					b = []byte("same blank paper tile")
+				default:
+					b = []byte(fmt.Sprintf("jpeg %d/%d/%d", z, x, y))
+				}
+				tiles = append(tiles, tileRef{id: id, z: z, x: x, y: y, off: uint64(data.Len()), n: uint32(len(b)), fetched: true})
+				data.Write(b)
+				if b != nil {
+					want[id] = b
+				}
+			}
 		}
 	}
-	// Deleting a file drops it.
-	tt.forget(filepath.Join(dir, "a.pmtiles"))
-	os.Remove(filepath.Join(dir, "a.pmtiles"))
-	if c, _, _ := get("/terrain-tiles/1/0/0"); c != http.StatusNotFound {
-		t.Errorf("deleted file still served: %d", c)
+	path := filepath.Join(t.TempDir(), "usgs.pmtiles")
+	src := bytes.NewReader(data.Bytes())
+	if err := writePMTiles(path, tiles, src, 3, MapRect{-100, 30, -90, 40}, map[string]any{"name": "test"}); err != nil {
+		t.Fatal(err)
 	}
-	if info := terrainInfo(t.TempDir()); info["maxzoom"] != 0 {
-		t.Errorf("empty terrain info: %v", info)
+	if out := os.Getenv("LANTERN_KEEP_WRITTEN"); out != "" {
+		b, _ := os.ReadFile(path)
+		os.WriteFile(out, b, 0o644)
+	}
+	r, err := openPMTiles(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if r.h.LeafLength == 0 {
+		t.Error("expected leaf directories for this many tiles")
+	}
+	if r.h.MinZoom != 1 || r.h.MaxZoom != 8 || r.h.TileType != 3 || r.h.MinLon != -100 || r.h.MaxLat != 40 {
+		t.Errorf("header %+v", r.h)
+	}
+	for _, tl := range tiles {
+		got, err := r.Tile(tl.z, tl.x, tl.y)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want[tl.id]) {
+			t.Fatalf("tile %d/%d/%d = %q, want %q", tl.z, tl.x, tl.y, got, want[tl.id])
+		}
+	}
+	st, _ := os.Stat(path)
+	if st.Size() > int64(data.Len())+400_000 {
+		t.Errorf("file is %d bytes; duplicates weren't shared", st.Size())
+	}
+	if err := writePMTiles(path, nil, src, 3, MapRect{0, 0, 1, 1}, nil); err != errNoTiles {
+		t.Errorf("empty map: %v", err)
+	}
+}
+
+func TestTilesFor(t *testing.T) {
+	// Oklahoma at zoom 12, plus a box overlapping it: overlapping tiles counted once.
+	ok := MapRect{-103.03, 33.62, -94.41, 37.03}
+	a, err := tilesFor([]MapRect{ok}, 12, usgsMaxTiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := tilesFor([]MapRect{ok, {-98, 35, -97, 36}}, 12, usgsMaxTiles)
+	if len(a) != len(b) || len(a) < 5000 || len(a) > 8000 {
+		t.Errorf("tiles: %d and %d", len(a), len(b))
+	}
+	for i := 1; i < len(a); i++ {
+		if a[i].id <= a[i-1].id {
+			t.Fatal("tiles not in PMTiles order")
+		}
+	}
+	if a[0].z != 0 || a[len(a)-1].z != 12 {
+		t.Error("zoom range")
+	}
+	if _, err := tilesFor([]MapRect{{-125, 24, -66, 49.5}}, 16, usgsMaxTiles); err != errTooManyTiles {
+		t.Errorf("whole US at zoom 16 should be refused: %v", err)
+	}
+	if r := usgsRects([]MapRect{{-110, 20, -100, 30}, {10, 40, 20, 50}}); len(r) != 1 || r[0] != (MapRect{-110, 24.4, -100, 30}) {
+		t.Errorf("usgsRects: %v", r)
+	}
+	if n, _, _ := EstimateUSGS([]MapRect{{10, 40, 20, 50}}, 15); n != 0 {
+		t.Errorf("Europe should need no USGS tiles, got %d", n)
+	}
+	if usgsZoom(15) != 16 || usgsZoom(12) != 15 || usgsZoom(9) != 12 {
+		t.Error("usgsZoom")
+	}
+	if commas(1234567) != "1,234,567" || commas(12) != "12" {
+		t.Error("commas")
+	}
+}
+
+// A fake USGS server: some tiles missing, some requests fail once, to check retries and resume.
+func TestDownloadUSGS(t *testing.T) {
+	var calls, fails int64
+	failOnce := sync.Map{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&calls, 1)
+		var z, y, x int
+		fmt.Sscanf(r.URL.Path, "/tile/%d/%d/%d", &z, &y, &x)
+		if (x+y)%13 == 5 {
+			http.NotFound(w, r)
+			return
+		}
+		if (x*3+y)%17 == 2 {
+			if _, again := failOnce.LoadOrStore(r.URL.Path, true); !again {
+				atomic.AddInt64(&fails, 1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		w.Write(append([]byte{0xFF, 0xD8, 0xFF}, []byte(fmt.Sprintf("%d/%d/%d", z, x, y))...))
+	}))
+	defer srv.Close()
+	old := usgsTopoTiles
+	usgsTopoTiles = srv.URL + "/tile/{z}/{y}/{x}"
+	defer func() { usgsTopoTiles = old }()
+
+	root := t.TempDir()
+	p := newPaths(root)
+	os.MkdirAll(p.Temp, 0o755)
+	d := &Downloader{p: p, client: srv.Client()}
+	j := &Job{Kind: "map", Title: "Test area", Rects: []MapRect{{-97.6, 35.4, -97.4, 35.6}}, MaxZoom: 9, Topo: true}
+	if err := prepareMapJob(j); err != nil {
+		t.Fatal(err)
+	}
+	// Stop it partway, then resume.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for atomic.LoadInt64(&calls) < 8 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	if err := d.downloadUSGS(ctx, j, 0, 0); err == nil {
+		t.Fatal("expected the first run to be stopped")
+	}
+	before := atomic.LoadInt64(&calls)
+	if err := d.downloadUSGS(context.Background(), j, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	tiles, _ := tilesFor(j.Rects, usgsZoom(9), usgsMaxTiles)
+	if after := atomic.LoadInt64(&calls) - before; after >= int64(len(tiles)) {
+		t.Errorf("resume refetched everything: %d calls after resume for %d tiles", after, len(tiles))
+	}
+	r, err := openPMTiles(filepath.Join(p.Maps, "usgs-topo", "test-area.pmtiles"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, tl := range tiles {
+		got, _ := r.Tile(tl.z, tl.x, tl.y)
+		if (tl.x+tl.y)%13 == 5 {
+			if got != nil {
+				t.Errorf("%d/%d/%d should be missing", tl.z, tl.x, tl.y)
+			}
+			continue
+		}
+		if want := fmt.Sprintf("%d/%d/%d", tl.z, tl.x, tl.y); !bytes.HasSuffix(got, []byte(want)) {
+			t.Errorf("%d/%d/%d = %q", tl.z, tl.x, tl.y, got)
+		}
+	}
+	if fileExists(filepath.Join(p.Temp, "usgs-test-area.index")) {
+		t.Error("work files left behind")
+	}
+	if atomic.LoadInt64(&fails) == 0 {
+		t.Error("the test server never failed a request; retries weren't exercised")
 	}
 }
 
 func TestPrepareMapJob(t *testing.T) {
-	ok := Job{Kind: "map", Title: "Oklahoma + Texas", Rects: []MapRect{{-103.03, 33.6, -94.4, 37.03}}, MaxZoom: 12, Terrain: true}
+	ok := Job{Kind: "map", Title: "Oklahoma + Texas", Rects: []MapRect{{-103.03, 33.6, -94.4, 37.03}}, MaxZoom: 12, Topo: true}
 	if err := prepareMapJob(&ok); err != nil {
 		t.Fatal(err)
 	}
@@ -232,9 +380,6 @@ func TestPrepareMapJob(t *testing.T) {
 	prepareMapJob(&j)
 	if j.MaxZoom != 15 || j.File != "windows-vil.pmtiles" {
 		t.Errorf("got zoom %d file %q", j.MaxZoom, j.File)
-	}
-	if terrainZoom(15) != 12 || terrainZoom(9) != 9 {
-		t.Error("terrainZoom")
 	}
 }
 

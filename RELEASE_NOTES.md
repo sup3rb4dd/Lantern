@@ -1,9 +1,15 @@
 **Download the `Lantern-v….zip` file** below, unzip it, and copy everything inside its `Lantern` folder to the root of a USB drive (or any folder). Run `Lantern.exe` and use the **Downloads** page to add Wikipedia, books and maps. Windows 64-bit. No install needed.
 
+### New in 1.13
+- **Official USGS Topo maps** for US areas, replacing 1.12's topographic look. Tick **USGS Topo map** when you download a map and Lantern also saves the U.S. Geological Survey's topo map from The National Map for those areas: 1:24,000 contours, trails, summits and other named landforms, water, boundaries and shaded relief, drawn the way USGS draws them. On the Maps page, choose **USGS Topo** or **Streets**; place search works on both.
+- Detail sets how far the USGS map goes: Overview to zoom 12, Roads to zoom 15 (the 1:24,000 contours and trails show from here), Street level to zoom 16 (the sharpest USGS has). Check size shows the tile count first. Street level for a whole state is large (many GB) and can take hours, so Roads is a good middle ground.
+- USGS downloads are gentle on their servers and resume: stop or lose the connection, start the same map again, and it only fetches the missing tiles.
+- Areas outside the US get the street map only.
+- Removed 1.12's hillshade and contour lines from Mapterhorn. Elevation files it saved are deleted along with their maps.
+
 ### New in 1.12
-- **Topographic maps:** maps now look like a paper topo map, with hillshading and contour lines in feet (labeled every few lines), on top of the OpenStreetMap streets, trails, water and place names. Switch between **Topographic** and **Streets** on the Maps page. Elevation comes from Mapterhorn's free world elevation map and is saved on the drive with each map, so it works with no signal.
-- **Pick your own map areas:** the Downloads page has a map where you click states, provinces or countries, search for them by name, or draw a box. Pick as many as you like, choose the detail (Overview, Roads or Street level), tick **Hills and contour lines**, give the map a name, check its size, and download it as one map.
-- The old fixed choices (Oklahoma, United States, World) are replaced by the picker. Maps you already downloaded still work; download them again with hills turned on to get contour lines.
+- **Pick your own map areas:** the Downloads page has a map where you click states, provinces or countries, search for them by name, or draw a box. Pick as many as you like, choose the detail (Overview, Roads or Street level), give the map a name, check its size, and download it as one map.
+- The old fixed choices (Oklahoma, United States, World) are replaced by the picker. Maps you already downloaded still work.
 
 ### New in 1.11
 - **Lantern Deck:** plug an ESP32 "Cheap Yellow Display" into the Lantern PC by USB for a touchscreen Relay panel: the team's messages, the nodes the gateway has heard (signal, battery), Relay and AI helper status, and quick-reply buttons (ACK, EN ROUTE, ALL CLEAR, HOLD) that send on the team channel. No WiFi. Flash it from your browser at https://sup3rb4dd.github.io/Lantern/ and Lantern finds it by itself while Relay is on. Set it up under Relay › Settings.

@@ -1,13 +1,16 @@
 package main
 
-// A small reader for PMTiles v3 archives (https://github.com/protomaps/PMTiles),
-// so Lantern can serve terrain tiles to the map's contour-line generator as
-// plain /z/x/y URLs.
+// A small PMTiles v3 (https://github.com/protomaps/PMTiles) writer, used to
+// pack downloaded USGS Topo tiles into one map file, and a reader used to
+// check those files.
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -249,4 +252,166 @@ func pmContentType(t byte) string {
 		return "image/avif"
 	}
 	return "application/octet-stream"
+}
+
+// ---------- writer ----------
+
+func serializeDirectory(es []pmEntry) []byte {
+	var b []byte
+	b = binary.AppendUvarint(b, uint64(len(es)))
+	var last uint64
+	for _, e := range es {
+		b = binary.AppendUvarint(b, e.TileID-last)
+		last = e.TileID
+	}
+	for _, e := range es {
+		b = binary.AppendUvarint(b, uint64(e.RunLength))
+	}
+	for _, e := range es {
+		b = binary.AppendUvarint(b, uint64(e.Length))
+	}
+	for i, e := range es {
+		if i > 0 && e.Offset == es[i-1].Offset+uint64(es[i-1].Length) {
+			b = binary.AppendUvarint(b, 0)
+		} else {
+			b = binary.AppendUvarint(b, e.Offset+1)
+		}
+	}
+	return gzipBytes(b)
+}
+
+func gzipBytes(b []byte) []byte {
+	var z bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&z, gzip.BestCompression)
+	zw.Write(b)
+	zw.Close()
+	return z.Bytes()
+}
+
+// buildDirectories makes a root directory that fits in the first 16 KB of the
+// file, with leaf directories when there are too many tiles for the root alone.
+func buildDirectories(es []pmEntry) (root, leaves []byte) {
+	const rootMax = 16384 - 127
+	if root = serializeDirectory(es); len(root) <= rootMax {
+		return root, nil
+	}
+	for leafSize := 4096; ; leafSize *= 2 {
+		var rootEs []pmEntry
+		leaves = leaves[:0]
+		for i := 0; i < len(es); i += leafSize {
+			chunk := es[i:min(i+leafSize, len(es))]
+			l := serializeDirectory(chunk)
+			rootEs = append(rootEs, pmEntry{TileID: chunk[0].TileID, Offset: uint64(len(leaves)), Length: uint32(len(l))})
+			leaves = append(leaves, l...)
+		}
+		if root = serializeDirectory(rootEs); len(root) <= rootMax {
+			return root, leaves
+		}
+	}
+}
+
+// writePMTiles writes the fetched tiles (bytes in src at each tile's off/n) as a
+// PMTiles archive. Identical tiles, like empty paper or open water, are stored once.
+func writePMTiles(path string, tiles []tileRef, src io.ReaderAt, tileType byte, bounds MapRect, meta map[string]any) error {
+	sorted := make([]tileRef, 0, len(tiles))
+	for _, t := range tiles {
+		if t.fetched && t.n > 0 {
+			sorted = append(sorted, t)
+		}
+	}
+	if len(sorted) == 0 {
+		return errNoTiles
+	}
+	sort.Slice(sorted, func(a, b int) bool { return sorted[a].id < sorted[b].id })
+
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	// Header and root directory go in the first 16 KB, written last.
+	if _, err := f.Seek(16384, io.SeekStart); err != nil {
+		return err
+	}
+	w := bufio.NewWriterSize(f, 1<<20)
+	dataStart := uint64(16384)
+	var dataLen uint64
+	seen := map[[32]byte]uint64{}
+	var es []pmEntry
+	var contents uint64
+	buf := make([]byte, 0, 64<<10)
+	minZ, maxZ := uint8(255), uint8(0)
+	for _, t := range sorted {
+		if cap(buf) < int(t.n) {
+			buf = make([]byte, t.n)
+		}
+		b := buf[:t.n]
+		if _, err := src.ReadAt(b, int64(t.off)); err != nil {
+			return fmt.Errorf("reading downloaded tiles: %w", err)
+		}
+		minZ, maxZ = min(minZ, t.z), max(maxZ, t.z)
+		h := sha256.Sum256(b)
+		off, dup := seen[h]
+		if !dup {
+			off = dataLen
+			seen[h] = off
+			if _, err := w.Write(b); err != nil {
+				return err
+			}
+			dataLen += uint64(len(b))
+			contents++
+		}
+		if n := len(es); n > 0 && es[n-1].Offset == off && es[n-1].TileID+uint64(es[n-1].RunLength) == t.id {
+			es[n-1].RunLength++
+			continue
+		}
+		es = append(es, pmEntry{TileID: t.id, Offset: off, Length: t.n, RunLength: 1})
+	}
+	root, leaves := buildDirectories(es)
+	metaJSON, _ := json.Marshal(meta)
+	metaGz := gzipBytes(metaJSON)
+	metaOff := dataStart + dataLen
+	leafOff := metaOff + uint64(len(metaGz))
+	if _, err := w.Write(metaGz); err != nil {
+		return err
+	}
+	if _, err := w.Write(leaves); err != nil {
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+
+	h := make([]byte, 127)
+	copy(h, "PMTiles")
+	h[7] = 3
+	put := func(o int, v uint64) { binary.LittleEndian.PutUint64(h[o:], v) }
+	put(8, 127)
+	put(16, uint64(len(root)))
+	put(24, metaOff)
+	put(32, uint64(len(metaGz)))
+	put(40, leafOff)
+	put(48, uint64(len(leaves)))
+	put(56, dataStart)
+	put(64, dataLen)
+	put(72, uint64(len(sorted)))
+	put(80, uint64(len(es)))
+	put(88, contents)
+	h[96] = 1 // clustered
+	h[97] = 2 // gzip directories
+	h[98] = 1 // tiles stored as-is
+	h[99] = tileType
+	h[100], h[101] = minZ, maxZ
+	deg := func(o int, v float64) { binary.LittleEndian.PutUint32(h[o:], uint32(int32(v*1e7))) }
+	deg(102, bounds[0])
+	deg(106, bounds[1])
+	deg(110, bounds[2])
+	deg(114, bounds[3])
+	h[118] = minZ
+	deg(119, (bounds[0]+bounds[2])/2)
+	deg(123, (bounds[1]+bounds[3])/2)
+	if _, err := f.WriteAt(append(h, root...), 0); err != nil {
+		return err
+	}
+	return f.Sync()
 }
