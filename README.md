@@ -1,7 +1,7 @@
 # Lantern
 
 A portable offline knowledge drive for Windows. Put Lantern on a USB drive, fill it with
-Wikipedia, books, survival and repair guides, and street maps, then plug it into any Windows
+Wikipedia, books, survival and repair guides, and street and topographic maps, then plug it into any Windows
 PC and double-click `Lantern.exe`. Everything runs from the drive with no internet and
 nothing installed.
 
@@ -13,12 +13,14 @@ nothing installed.
   - Wikipedia (full with images, text only, or intros only), WikiMed, iFixit, Wikibooks, Wikivoyage
   - Project Gutenberg books, the whole library or by subject (Fiction, Science, Medicine, Agriculture…)
   - Search across the whole [Kiwix library](https://library.kiwix.org) for anything else
-  - Offline maps: Oklahoma at street level, the US at city or street level, a world overview, or a custom area
+  - Offline maps of any areas you pick: click states, provinces or countries on a map, search for them by name,
+    or draw a box, then choose the detail (overview, roads, or street level) and download them as one map
 - **Fast, resumable downloads.** For each file, Lantern speed-tests Kiwix's mirror servers
   and downloads over 8 parallel connections from the fastest ones. Interrupted downloads
   resume where they stopped.
-- **Offline maps** using [Protomaps](https://protomaps.com) / OpenStreetMap data, shown with
-  MapLibre, with search for place names on screen.
+- **Offline topographic maps** using [Protomaps](https://protomaps.com) / OpenStreetMap data for streets,
+  water and places, plus [Mapterhorn](https://mapterhorn.com) elevation for hillshading and contour lines
+  in feet. Switch between the Topographic and Streets looks on the Maps page. Search for place names on screen.
 - **Space checks.** A drive-space meter warns before you pick more than will fit.
 - **Lantern Relay.** Plug a Meshtastic node into the PC and your team can search the drive over the
   mesh, from FieldMap's Ask Lantern screen or any Meshtastic app. Questions are direct messages like
@@ -82,7 +84,9 @@ launcher/   Go source for Lantern.exe
   main.go        startup, paths, local web server
   server.go      HTTP API, Kiwix proxy, static files (localhost only)
   kiwix.go       starts and restarts kiwix-serve
-  downloads.go   download queue, Kiwix catalog lookups, Kiwix reader and map installs
+  downloads.go   download queue, Kiwix catalog lookups, Kiwix reader installs
+  maps.go        map downloads (picked areas, detail, elevation) and the terrain tile server
+  pmtiles.go     small PMTiles reader, so elevation tiles can be served as /terrain-tiles/z/x/y
   fastdl.go      mirror speed test and parallel, resumable downloads
   relay*.go      Lantern Relay: Meshtastic link, USB serial, Kiwix search, answers
   deck.go        Lantern Deck: finds the CYD panel on USB and feeds it Relay's status
@@ -90,13 +94,16 @@ launcher/   Go source for Lantern.exe
   relay_pdf.go   PDF books: reads PDFs in ZIMs once (pdftext.go, zimdir.go), searches pages
   sys_*.go       Windows job object, hidden child windows, free space, browser launch
 web/        Home, Maps, Relay and Downloads pages, plus bundled map libraries (web/lib)
+  topo.js        the Topographic map style (colors, hillshade, contour lines)
+  mappicker.js   the area picker on the Downloads page (outlines in lib/areas.json)
+tools/      build-areas.mjs makes web/lib/areas.json from Natural Earth
 package/    README.txt shipped on the drive
 deck/       Lantern Deck firmware (PlatformIO) and its web flasher
 motion-detector/  Motion Detector: LD2450 people radar firmware for the CYD (separate from Lantern)
 ```
 
 On the drive, Lantern keeps everything under a `lantern` folder next to the exe:
-`web`, `zim` (Kiwix content), `maps` (`.pmtiles`), `kiwix` and `tools` (downloaded automatically),
+`web`, `zim` (Kiwix content), `maps` (`.pmtiles`, with elevation for each map in `maps\terrain`), `kiwix` and `tools` (downloaded automatically),
 `maps-assets` (map fonts and icons), `temp` (unfinished downloads), `relay.json` (Relay settings),
 and `models` (the AI helper's model, if set up).
 
@@ -110,5 +117,6 @@ and `models` (the AI helper's model, if set up).
 
 Content comes from Wikipedia, Project Gutenberg, iFixit and others, packaged by
 [Kiwix](https://kiwix.org) / openZIM. Map data is © [OpenStreetMap](https://www.openstreetmap.org/copyright)
-contributors, via [Protomaps](https://protomaps.com). Bundled libraries are listed in
+contributors, via [Protomaps](https://protomaps.com). Elevation is from
+[Mapterhorn](https://mapterhorn.com/attribution). Area outlines are from [Natural Earth](https://www.naturalearthdata.com). Bundled libraries are listed in
 [`web/lib/THIRD_PARTY.md`](web/lib/THIRD_PARTY.md).

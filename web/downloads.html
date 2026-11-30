@@ -53,17 +53,46 @@
   </div>
 
   <h2 id="maps">Maps</h2>
-  <p class="muted small" style="margin-top:-4px">Cut from the latest OpenStreetMap world map. The exact size is measured when the download starts.</p>
-  <div class="list" id="regions"></div>
-  <details class="card" style="margin-top:10px">
-    <summary style="cursor:pointer;min-height:28px">Custom area</summary>
-    <p class="muted small">Enter a box as west longitude, south latitude, east longitude, north latitude. You can draw one at bboxfinder.com while online.</p>
-    <div class="row">
-      <div><label for="bbox">Area</label><br><input id="bbox" type="text" placeholder="-98.0,35.2,-97.1,35.8" style="width:300px"></div>
-      <div><label for="zoom">Detail (max zoom 6–15)</label><br><input id="zoom" type="number" min="6" max="15" value="14" style="width:120px"></div>
-      <button class="btn" id="customBtn" type="button" style="align-self:flex-end">Download area</button>
+  <p class="muted small" style="margin-top:-4px">Pick the areas you want, then download them as one map. Streets and places come from OpenStreetMap; hills and contour lines come from Mapterhorn's world elevation map.</p>
+  <div class="card" id="mapBuilder">
+    <div class="row" style="align-items:stretch">
+      <div style="flex:2 1 420px;min-width:280px">
+        <div id="pickMap" style="height:420px;border:1px solid var(--dim);position:relative"></div>
+        <div class="row small muted" style="margin-top:8px">
+          <button class="btn ghost" type="button" id="drawBtn">Draw a box</button>
+          <span id="pickHint">Click a country or state to add it. Zoom in for states and provinces.</span>
+        </div>
+      </div>
+      <div style="flex:1 1 280px;min-width:260px;display:flex;flex-direction:column;gap:12px">
+        <div>
+          <label for="areaFind">Find an area</label><br>
+          <input id="areaFind" type="search" placeholder="State, province or country" autocomplete="off" style="width:100%">
+          <div id="areaHits" class="list" style="max-height:180px;overflow:auto;margin-top:6px"></div>
+        </div>
+        <div>
+          <div class="title" style="margin-bottom:6px">In this map</div>
+          <div class="chips" id="picked"><span class="muted small">Nothing picked yet.</span></div>
+        </div>
+        <fieldset style="border:1px solid var(--grid);padding:8px 10px;margin:0">
+          <legend class="small">Detail</legend>
+          <label class="small" style="display:block"><input type="radio" name="detail" value="9"> Overview: highways, towns, lakes</label>
+          <label class="small" style="display:block"><input type="radio" name="detail" value="12"> Roads: every road, smaller detail</label>
+          <label class="small" style="display:block"><input type="radio" name="detail" value="15" checked> Street level: buildings, trails, addresses</label>
+        </fieldset>
+        <label class="small"><input type="checkbox" id="terrainOn" checked> Hills and contour lines (topographic map)</label>
+        <div>
+          <label for="mapName">Map name</label><br>
+          <input id="mapName" type="text" maxlength="80" placeholder="Named after the areas you pick" style="width:100%">
+        </div>
+        <div class="muted small" id="mapSize">Size: pick an area, then check the size.</div>
+        <div class="row">
+          <button class="btn ghost" type="button" id="sizeBtn" disabled>Check size</button>
+          <button class="btn" type="button" id="mapDlBtn" disabled>Download map</button>
+        </div>
+        <div class="small" id="mapMsg"></div>
+      </div>
     </div>
-  </details>
+  </div>
 
   <h2>Search the Kiwix library</h2>
   <p class="muted small" style="margin-top:-4px">Thousands of other offline collections: survival guides, Stack Exchange sites, TED talks, textbooks and more.</p>
@@ -79,7 +108,10 @@
   <div class="list" id="installed"></div>
 </main>
 
+<link rel="stylesheet" href="lib/maplibre-gl.css">
 <script src="common.js"></script>
+<script src="lib/maplibre-gl.js"></script>
+<script src="mappicker.js"></script>
 <script>
 Lantern.markNav('downloads');
 
@@ -180,21 +212,13 @@ async function loadSizes() {
   updateSpace();
 }
 
-function renderRegions() {
-  const have = new Set((status?.maps || []).map(m => m.file));
-  document.getElementById('regions').innerHTML = status.mapRegions.map(r => `
-    <div class="card row">
-      <div class="grow"><div class="title">${Lantern.esc(r.title)}</div>
-      <div class="muted small" style="margin-top:3px">${Lantern.esc(r.desc)}</div></div>
-      ${have.has(r.file) ? '<span class="tag ok">ON DRIVE</span>' : ''}
-      <button class="btn ghost" type="button" data-region="${r.id}">${have.has(r.file) ? 'Update' : 'Download'}</button>
-    </div>`).join('');
-}
-
 function renderInstalled() {
   const items = [
     ...status.zims.map(z => ({ file: z.file, label: Lantern.prettyName(z.name), size: z.size })),
-    ...status.maps.map(m => ({ file: m.file, label: 'Map: ' + m.name.replace(/-/g, ' '), size: m.size })),
+    ...status.maps.map(m => {
+      const hills = (status.terrain?.files || []).includes(m.file);
+      return { file: m.file, label: 'Map: ' + m.name.replace(/-/g, ' ') + (hills ? ' (with hills and contours)' : ''), size: m.size };
+    }),
   ];
   document.getElementById('installed').innerHTML = items.length ? items.map(i => `
     <div class="card row">
@@ -205,13 +229,14 @@ function renderInstalled() {
 
 async function refreshStatus() {
   status = await Lantern.api('/api/status');
-  renderPicks(); renderRegions(); renderInstalled(); updateSpace();
+  renderPicks(); renderInstalled(); updateSpace();
 }
 
 async function start(job) {
   const r = await Lantern.api('/api/download', job);
   if (r.error) alertMsg(r.error);
   pollJobs();
+  return r;
 }
 function alertMsg(m) { document.getElementById('pickMsg').textContent = m; }
 
@@ -271,7 +296,6 @@ document.addEventListener('click', e => {
   const t = e.target.closest('button');
   if (!t) return;
   if (t.dataset.dl) { const p = PICKS.find(x => x.name === t.dataset.dl); start({ kind: 'zim', name: realName(p.name), title: pickTitle(p) }); }
-  if (t.dataset.region) start({ kind: 'map', region: t.dataset.region });
   if (t.dataset.cancel) Lantern.api('/api/cancel', { id: +t.dataset.cancel }).then(pollJobs);
   if (t.dataset.del && confirm('Delete ' + t.dataset.del + ' from the drive? You would need to download it again.')) {
     Lantern.api('/api/delete', { file: t.dataset.del }).then(r => { if (r.error) alertMsg(r.error); refreshStatus(); });
@@ -293,9 +317,6 @@ document.getElementById('dlSelected').onclick = async () => {
   }
   selected.clear(); renderPicks(); updateSpace();
 };
-document.getElementById('customBtn').onclick = () => start({
-  kind: 'map', region: 'custom', bbox: document.getElementById('bbox').value, maxzoom: +document.getElementById('zoom').value,
-});
 document.getElementById('clearBtn').onclick = () => Lantern.api('/api/clear', {}).then(pollJobs);
 document.getElementById('searchForm').onsubmit = e => { e.preventDefault(); const q = document.getElementById('sq').value.trim(); if (q) search(q); };
 document.getElementById('chips').innerHTML = CHIPS.map(c => `<button type="button" class="chip" data-chip="${c}">${c}</button>`).join('');
@@ -305,6 +326,9 @@ document.getElementById('chips').addEventListener('click', e => {
 });
 
 refreshStatus().then(loadSizes);
+MapPicker.init({ start, status: () => status }).catch(e => {
+  document.getElementById('mapMsg').textContent = 'The area picker couldn\'t load: ' + e.message;
+});
 pollJobs();
 setInterval(pollJobs, 1500);
 </script>

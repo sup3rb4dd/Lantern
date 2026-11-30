@@ -35,7 +35,7 @@ LANTERN RELAY (ASK OVER MESHTASTIC)
 WHAT'S IN THE "lantern" FOLDER
   web\          the home page, map viewer, Relay and downloads pages
   zim\          Wikipedia, books and guides (Kiwix .zim files)
-  maps\         offline maps (.pmtiles files)
+  maps\         offline maps (.pmtiles files; maps\terrain holds their elevation)
   kiwix\        the Kiwix reader (downloaded automatically)
   tools\        map, PDF and AI tools (downloaded automatically)
   models\       the AI helper's model, if you set it up
@@ -50,5 +50,7 @@ the zim folder, and they will show up the next time Lantern starts.
 CREDITS
 Content: Wikipedia, Project Gutenberg and others via Kiwix (kiwix.org).
 Maps: (c) OpenStreetMap contributors, via Protomaps (protomaps.com).
-Map display: MapLibre GL JS, PMTiles, @protomaps/basemaps.
+Elevation (hills and contour lines): Mapterhorn (mapterhorn.com/attribution).
+Area outlines: Natural Earth (public domain).
+Map display: MapLibre GL JS, PMTiles, @protomaps/basemaps, maplibre-contour.
 AI helper (optional): llama.cpp (MIT), Qwen3 models by Alibaba Qwen (Apache 2.0).

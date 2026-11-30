@@ -104,7 +104,7 @@ async function load() {
       : tile('/downloads.html', 'Books', 'Not downloaded yet.', 'Open Downloads to add it', true),
     libCount ? tile('#library', 'Survival & reference', 'Medical, repair, how-to and other guides.', libCount + ' collection' + (libCount > 1 ? 's' : ''))
              : tile('/downloads.html', 'Survival & reference', 'Not downloaded yet.', 'Open Downloads to add guides', true),
-    s.maps.length ? tile('/maps.html', 'Maps', 'Street maps you can browse with no signal.', s.maps.length + ' map' + (s.maps.length > 1 ? 's' : '') + ' installed')
+    s.maps.length ? tile('/maps.html', 'Maps', 'Street and topographic maps you can browse with no signal.', s.maps.length + ' map' + (s.maps.length > 1 ? 's' : '') + ' installed')
                   : tile('/downloads.html#maps', 'Maps', 'Not downloaded yet.', 'Open Downloads to add a map', true),
   ];
   document.getElementById('tiles').innerHTML = tiles.join('');

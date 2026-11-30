@@ -115,7 +115,7 @@ func newServer(p Paths, kx *Kiwix, dl *Downloader, rl *Relay, sh *sharer, th *th
 			"kiwixError":     kx.LastError(),
 			"zims":           listFiles(p.Zim, ".zim"),
 			"maps":           listFiles(p.Maps, ".pmtiles"),
-			"mapRegions":     mapRegions,
+			"terrain":        terrainInfo(filepath.Join(p.Maps, "terrain")),
 			"mapAssets":      fileExists(filepath.Join(p.Assets, "fonts", "Noto Sans Regular", "0-255.pbf")),
 			"diskFree":       free,
 			"diskTotal":      total,
@@ -177,12 +177,32 @@ func newServer(p Paths, kx *Kiwix, dl *Downloader, rl *Relay, sh *sharer, th *th
 			return
 		}
 		job, err := dl.Enqueue(Job{Kind: j.Kind, Name: j.Name, URL: j.URL, Title: j.Title,
-			Region: j.Region, BBox: strings.ReplaceAll(j.BBox, " ", ""), MaxZoom: j.MaxZoom})
+			Rects: j.Rects, MaxZoom: j.MaxZoom, Terrain: j.Terrain})
 		if err != nil {
 			writeJSON(w, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, map[string]any{"ok": true, "id": job.ID})
+	})
+
+	// Measures a map before downloading it (needs internet).
+	mux.HandleFunc("/api/map-estimate", func(w http.ResponseWriter, r *http.Request) {
+		if !postOnly(w, r) {
+			return
+		}
+		var j Job
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&j); err != nil {
+			writeJSON(w, map[string]any{"error": "bad request"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		vec, ter, err := dl.EstimateMap(ctx, j)
+		if err != nil {
+			writeJSON(w, map[string]any{"error": err.Error(), "vector": vec})
+			return
+		}
+		writeJSON(w, map[string]any{"vector": vec, "terrain": ter, "file": mapFileName(j.Title)})
 	})
 
 	mux.HandleFunc("/api/cancel", func(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +243,12 @@ func newServer(p Paths, kx *Kiwix, dl *Downloader, rl *Relay, sh *sharer, th *th
 			kx.Stop()
 		}
 		err := os.Remove(filepath.Join(dir, body.File))
+		if !isZim {
+			// A map's elevation file goes with it.
+			terrain := filepath.Join(p.Maps, "terrain", body.File)
+			terrainCache.forget(terrain)
+			os.Remove(terrain)
+		}
 		if isZim {
 			kx.Start()
 		}
@@ -234,6 +260,7 @@ func newServer(p Paths, kx *Kiwix, dl *Downloader, rl *Relay, sh *sharer, th *th
 	})
 
 	mux.Handle("/maps-data/", http.StripPrefix("/maps-data/", http.FileServer(noDirListing{http.Dir(p.Maps)})))
+	mux.Handle("/terrain-tiles/", terrainCache.handler(filepath.Join(p.Maps, "terrain")))
 	mux.Handle("/maps-assets/", http.StripPrefix("/maps-assets/", http.FileServer(noDirListing{http.Dir(p.Assets)})))
 	web := http.FileServer(noDirListing{http.Dir(p.Web)})
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

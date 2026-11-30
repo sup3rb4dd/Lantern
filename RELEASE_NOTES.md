@@ -1,5 +1,10 @@
 **Download the `Lantern-v….zip` file** below, unzip it, and copy everything inside its `Lantern` folder to the root of a USB drive (or any folder). Run `Lantern.exe` and use the **Downloads** page to add Wikipedia, books and maps. Windows 64-bit. No install needed.
 
+### New in 1.12
+- **Topographic maps:** maps now look like a paper topo map, with hillshading and contour lines in feet (labeled every few lines), on top of the OpenStreetMap streets, trails, water and place names. Switch between **Topographic** and **Streets** on the Maps page. Elevation comes from Mapterhorn's free world elevation map and is saved on the drive with each map, so it works with no signal.
+- **Pick your own map areas:** the Downloads page has a map where you click states, provinces or countries, search for them by name, or draw a box. Pick as many as you like, choose the detail (Overview, Roads or Street level), tick **Hills and contour lines**, give the map a name, check its size, and download it as one map.
+- The old fixed choices (Oklahoma, United States, World) are replaced by the picker. Maps you already downloaded still work; download them again with hills turned on to get contour lines.
+
 ### New in 1.11
 - **Lantern Deck:** plug an ESP32 "Cheap Yellow Display" into the Lantern PC by USB for a touchscreen Relay panel: the team's messages, the nodes the gateway has heard (signal, battery), Relay and AI helper status, and quick-reply buttons (ACK, EN ROUTE, ALL CLEAR, HOLD) that send on the team channel. No WiFi. Flash it from your browser at https://sup3rb4dd.github.io/Lantern/ and Lantern finds it by itself while Relay is on. Set it up under Relay › Settings.
 - Relay now keeps track of each node's signal (SNR) and battery.

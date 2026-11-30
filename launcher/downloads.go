@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -43,44 +42,23 @@ func envOr(k, def string) string {
 
 const userAgent = "Lantern-offline-drive/" + version
 
-// MapRegion is a preset area for offline maps.
-type MapRegion struct {
-	ID      string     `json:"id"`
-	Title   string     `json:"title"`
-	Desc    string     `json:"desc"`
-	BBox    string     `json:"bbox"` // minLon,minLat,maxLon,maxLat
-	MaxZoom int        `json:"maxzoom"`
-	File    string     `json:"file"`
-	Center  [2]float64 `json:"center"`
-}
-
-var mapRegions = []MapRegion{
-	{ID: "oklahoma", Title: "Oklahoma — street level", Desc: "Every road, building and place name in the state.",
-		BBox: "-103.01,33.61,-94.42,37.01", MaxZoom: 15, File: "oklahoma.pmtiles", Center: [2]float64{-97.5, 35.5}},
-	{ID: "us-city", Title: "United States — city level", Desc: "Highways, towns and major roads for the whole country. Not street level.",
-		BBox: "-125.0,24.3,-66.9,49.5", MaxZoom: 11, File: "united-states-city.pmtiles", Center: [2]float64{-98.5, 39.5}},
-	{ID: "us-street", Title: "United States — street level", Desc: "Full detail for the whole country. Very large and slow to download.",
-		BBox: "-125.0,24.3,-66.9,49.5", MaxZoom: 15, File: "united-states-street.pmtiles", Center: [2]float64{-98.5, 39.5}},
-	{ID: "world", Title: "World overview", Desc: "Countries, coastlines and major cities worldwide.",
-		BBox: "-180,-85,180,85", MaxZoom: 6, File: "world-overview.pmtiles", Center: [2]float64{0, 20}},
-}
-
 // Job is one item in the download queue.
 type Job struct {
-	ID       int     `json:"id"`
-	Kind     string  `json:"kind"` // kiwix-tools | zim | map
-	Title    string  `json:"title"`
-	Name     string  `json:"name,omitempty"`
-	URL      string  `json:"url,omitempty"`
-	Region   string  `json:"region,omitempty"`
-	BBox     string  `json:"bbox,omitempty"`
-	MaxZoom  int     `json:"maxzoom,omitempty"`
-	Status   string  `json:"status"` // queued | running | done | error | canceled
-	Step     string  `json:"step"`
-	Bytes    int64   `json:"bytes"`
-	Total    int64   `json:"total"`
-	Speed    float64 `json:"speed"` // bytes per second
-	Error    string  `json:"error,omitempty"`
+	ID       int       `json:"id"`
+	Kind     string    `json:"kind"` // kiwix-tools | zim | map
+	Title    string    `json:"title"`
+	Name     string    `json:"name,omitempty"`
+	URL      string    `json:"url,omitempty"`
+	Rects    []MapRect `json:"rects,omitempty"` // map areas: west,south,east,north boxes
+	MaxZoom  int       `json:"maxzoom,omitempty"`
+	Terrain  bool      `json:"terrain,omitempty"` // also download elevation for hillshade and contours
+	File     string    `json:"file,omitempty"`    // map file name on the drive
+	Status   string    `json:"status"`            // queued | running | done | error | canceled
+	Step     string    `json:"step"`
+	Bytes    int64     `json:"bytes"`
+	Total    int64     `json:"total"`
+	Speed    float64   `json:"speed"` // bytes per second
+	Error    string    `json:"error,omitempty"`
 	cancel   context.CancelFunc
 	ctx      context.Context
 	canceled bool
@@ -134,7 +112,7 @@ func (d *Downloader) Jobs() []Job {
 
 func (d *Downloader) active(kind, key string) bool {
 	for _, j := range d.jobs {
-		if j.Kind == kind && (j.Name == key || j.Region == key || j.URL == key || kind == "kiwix-tools") &&
+		if j.Kind == kind && (j.Name == key || j.File == key || j.URL == key || kind == "kiwix-tools") &&
 			(j.Status == "queued" || j.Status == "running") {
 			return true
 		}
@@ -167,25 +145,11 @@ func (d *Downloader) Enqueue(j Job) (*Job, error) {
 			return nil, errors.New("already in the queue")
 		}
 	case "map":
-		if j.Region == "custom" {
-			if !regexp.MustCompile(`^-?[\d.]+,-?[\d.]+,-?[\d.]+,-?[\d.]+$`).MatchString(j.BBox) {
-				return nil, errors.New("custom area needs minLon,minLat,maxLon,maxLat")
-			}
-			if j.MaxZoom < 1 || j.MaxZoom > 15 {
-				j.MaxZoom = 14
-			}
-			if j.Title == "" {
-				j.Title = "Custom map area"
-			}
-		} else {
-			r := findRegion(j.Region)
-			if r == nil {
-				return nil, errors.New("unknown map region")
-			}
-			j.Title = "Map: " + r.Title
+		if err := prepareMapJob(&j); err != nil {
+			return nil, err
 		}
-		if d.active("map", j.Region) && j.Region != "custom" {
-			return nil, errors.New("already in the queue")
+		if d.active("map", j.File) {
+			return nil, errors.New("a map with this name is already in the queue")
 		}
 	case "kiwix-tools":
 		if d.active("kiwix-tools", "") {
@@ -846,15 +810,6 @@ func (d *Downloader) runZim(ctx context.Context, j *Job) error {
 
 // ---------- Offline maps ----------
 
-func findRegion(id string) *MapRegion {
-	for i := range mapRegions {
-		if mapRegions[i].ID == id {
-			return &mapRegions[i]
-		}
-	}
-	return nil
-}
-
 func (d *Downloader) pmtilesExe() string {
 	name := "pmtiles"
 	if runtime.GOOS == "windows" {
@@ -978,100 +933,6 @@ func parseHumanSize(num, unit string) int64 {
 	mult := map[string]float64{"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
 		"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}[unit]
 	return int64(f * mult)
-}
-
-func (d *Downloader) runMap(ctx context.Context, j *Job) error {
-	bbox, maxzoom, file := j.BBox, j.MaxZoom, ""
-	if r := findRegion(j.Region); r != nil {
-		bbox, maxzoom, file = r.BBox, r.MaxZoom, r.File
-	} else {
-		file = fmt.Sprintf("custom-%s.pmtiles", time.Now().Format("20060102-150405"))
-	}
-	if err := d.ensurePmtiles(ctx, j); err != nil {
-		return err
-	}
-	if err := d.ensureMapAssets(ctx, j); err != nil {
-		return err
-	}
-	d.setProgress(j, 0, 0, 0)
-	d.setStep(j, "Finding the newest world map")
-	src, err := d.latestBuild(ctx)
-	if err != nil {
-		return err
-	}
-	flags := []string{"--bbox=" + bbox, fmt.Sprintf("--maxzoom=%d", maxzoom)}
-
-	// Dry run first to learn the size.
-	d.setStep(j, "Measuring the map area")
-	dryArgs := append([]string{"extract", src, filepath.Join(d.p.Temp, "dry.pmtiles")}, flags...)
-	dry := exec.CommandContext(ctx, d.pmtilesExe(), append(dryArgs, "--dry-run")...)
-	hideWindow(dry)
-	var estimate int64
-	if out, err := dry.CombinedOutput(); err == nil {
-		if m := sizeRe.FindStringSubmatch(string(out)); m != nil {
-			estimate = parseHumanSize(m[1], m[2])
-		}
-	} else if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if estimate > 0 {
-		if free, _ := freeSpace(d.p.Root); free > 0 && uint64(estimate) > free {
-			return fmt.Errorf("not enough space: this map needs about %s, only %s free",
-				humanBytes(estimate), humanBytes(int64(free)))
-		}
-	}
-
-	tmp := filepath.Join(d.p.Temp, file)
-	os.Remove(tmp)
-	cmd := exec.CommandContext(ctx, d.pmtilesExe(), append([]string{"extract", src, tmp}, flags...)...)
-	hideWindow(cmd)
-	logf, _ := os.Create(filepath.Join(d.p.Data, "maps.log"))
-	if logf != nil {
-		cmd.Stdout, cmd.Stderr = logf, logf
-		defer logf.Close()
-	}
-	d.setStep(j, "Downloading map tiles")
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	attachToJob(cmd)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	var last int64
-	lastT := time.Now()
-	speed := 0.0
-	for {
-		select {
-		case err := <-done:
-			if ctx.Err() != nil {
-				os.Remove(tmp)
-				return ctx.Err()
-			}
-			if err != nil {
-				return fmt.Errorf("map download failed (details in lantern\\maps.log): %v", err)
-			}
-			d.setStep(j, "Saving")
-			dest := filepath.Join(d.p.Maps, file)
-			os.Remove(dest)
-			if err := os.Rename(tmp, dest); err != nil {
-				return err
-			}
-			if st, err := os.Stat(dest); err == nil {
-				d.setProgress(j, st.Size(), st.Size(), 0)
-			}
-			return nil
-		case <-tick.C:
-			if st, err := os.Stat(tmp); err == nil {
-				cur := st.Size()
-				inst := float64(cur-last) / time.Since(lastT).Seconds()
-				speed = speed*0.7 + inst*0.3
-				last, lastT = cur, time.Now()
-				d.setProgress(j, cur, estimate, speed)
-			}
-		}
-	}
 }
 
 // ---------- installed content ----------
